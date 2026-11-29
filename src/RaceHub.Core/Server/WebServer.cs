@@ -265,8 +265,30 @@ namespace RaceHub.Core.Server
             return -1;
         }
 
+        private static readonly object UrlCacheLock = new object();
+        private static List<string> _cachedAddresses = new List<string>();
+        private static DateTime _cachedAt = DateTime.MinValue;
+
         /// <summary>LAN URLs where phones/TV can reach this server, for display and QR codes.</summary>
         public static List<string> LanUrls(int port, string path = "")
+        {
+            List<string> hosts;
+            lock (UrlCacheLock)
+            {
+                // Listing network adapters is slow; addresses rarely change. Refresh every 10 s.
+                if (DateTime.UtcNow - _cachedAt > TimeSpan.FromSeconds(10))
+                {
+                    _cachedAddresses = LanAddresses();
+                    _cachedAt = DateTime.UtcNow;
+                }
+                hosts = _cachedAddresses;
+            }
+            var urls = hosts.Select(h => $"http://{h}:{port}{path}").ToList();
+            if (urls.Count == 0) urls.Add($"http://localhost:{port}{path}");
+            return urls;
+        }
+
+        private static List<string> LanAddresses()
         {
             var urls = new List<string>();
             try
@@ -281,8 +303,8 @@ namespace RaceHub.Core.Server
                     {
                         if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         if (IPAddress.IsLoopback(ua.Address)) continue;
-                        var url = $"http://{ua.Address}:{port}{path}";
-                        if (hasGateway) urls.Insert(0, url); else urls.Add(url);
+                        var host = ua.Address.ToString();
+                        if (hasGateway) urls.Insert(0, host); else urls.Add(host);
                     }
                 }
             }
@@ -290,7 +312,6 @@ namespace RaceHub.Core.Server
             {
                 // Network enumeration can fail in restricted environments; fall back below.
             }
-            if (urls.Count == 0) urls.Add($"http://localhost:{port}{path}");
             return urls.Distinct().ToList();
         }
 

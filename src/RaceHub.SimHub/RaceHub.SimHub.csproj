@@ -1,0 +1,85 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The SimHub plugin: one DLL (RaceHub.dll) containing the SimHub adapter and all of RaceHub.Core,
+    compiled against the Newtonsoft.Json that ships with SimHub so versions can never clash.
+
+    Build on Windows with SimHub installed:   build.ps1   (or: dotnet build -c Release)
+    SimHub folder: auto-detected from SIMHUB_INSTALL_PATH, else C:\Program Files (x86)\SimHub\.
+    Override with -p:SimHubPath="D:\Games\SimHub\" (keep the trailing backslash).
+
+    Without SimHub (CI, Linux): builds against tools/SimHubStubs to check the code compiles.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>RaceHub</AssemblyName>
+    <RootNamespace>RaceHubSimHub</RootNamespace>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- SimHub's DLLs have no nullable annotations. -->
+    <NoWarn>$(NoWarn);CS8632</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <SimHubPath Condition="'$(SimHubPath)' == '' and '$(SIMHUB_INSTALL_PATH)' != ''">$(SIMHUB_INSTALL_PATH)</SimHubPath>
+    <SimHubPath Condition="'$(SimHubPath)' == ''">C:\Program Files (x86)\SimHub\</SimHubPath>
+    <SimHubPath Condition="!HasTrailingSlash('$(SimHubPath)')">$(SimHubPath)\</SimHubPath>
+    <UseSimHubStubs Condition="'$(UseSimHubStubs)' == '' and !Exists('$(SimHubPath)SimHub.Plugins.dll')">true</UseSimHubStubs>
+    <!-- Only if this SimHub has no Newtonsoft.Json.dll of its own: ship ours next to RaceHub.dll. -->
+    <CopyLocalLockFileAssemblies Condition="'$(UseSimHubStubs)' != 'true' and !Exists('$(SimHubPath)Newtonsoft.Json.dll')">true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
+  <!-- All of the core library, compiled into this one assembly. -->
+  <ItemGroup>
+    <Compile Include="..\RaceHub.Core\**\*.cs" Exclude="..\RaceHub.Core\obj\**;..\RaceHub.Core\bin\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Real SimHub -->
+  <ItemGroup Condition="'$(UseSimHubStubs)' != 'true'">
+    <Reference Include="SimHub.Plugins">
+      <HintPath>$(SimHubPath)SimHub.Plugins.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GameReaderCommon">
+      <HintPath>$(SimHubPath)GameReaderCommon.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SimHub.Logging">
+      <HintPath>$(SimHubPath)SimHub.Logging.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="log4net" Condition="Exists('$(SimHubPath)log4net.dll')">
+      <HintPath>$(SimHubPath)log4net.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json" Condition="Exists('$(SimHubPath)Newtonsoft.Json.dll')">
+      <HintPath>$(SimHubPath)Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" Condition="!Exists('$(SimHubPath)Newtonsoft.Json.dll')" />
+  </ItemGroup>
+
+  <!-- Stubs (no SimHub on this machine) -->
+  <ItemGroup Condition="'$(UseSimHubStubs)' == 'true'">
+    <ProjectReference Include="..\..\tools\SimHubStubs\SimHubStubs.csproj" Private="false" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <Target Name="ReportSimHubReference" BeforeTargets="CoreCompile">
+    <Message Importance="high" Condition="'$(UseSimHubStubs)' == 'true'" Text="Race Hub: SimHub not found at $(SimHubPath) - building against stubs (compile check only, not installable)." />
+    <Message Importance="high" Condition="'$(UseSimHubStubs)' != 'true'" Text="Race Hub: building against SimHub at $(SimHubPath)" />
+  </Target>
+
+</Project>

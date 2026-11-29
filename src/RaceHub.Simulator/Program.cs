@@ -26,6 +26,7 @@ if (opts.Help)
           --stint N              timed laps/stages per driver before swapping (default 3)
           --seed N               random seed (default 1)
           --warmup S             fast-forward S simulated seconds first (fills the leaderboard)
+          --replay FILE          play back a recording made by the SimHub plugin (.jsonl.gz)
           --quiet                don't print events
         """);
     return;
@@ -43,6 +44,12 @@ var host = new RaceHubHost(new RaceHubOptions
 });
 host.Log = m => Console.WriteLine($"[web] {m}");
 host.Roster.Load(demoDrivers.Select(d => new Driver { Id = d.Id, Name = d.Name, Code = d.Code, Color = d.Color }), demoDrivers[0].Id);
+
+if (opts.Replay != null)
+{
+    RunReplay(opts, webRoot);
+    return;
+}
 
 var session = new DemoSession(mode, demoDrivers, opts.Seed) { RunsPerStint = opts.Stint };
 session.DriverChangeRequested += d => host.SetActiveDriver(d.Id);
@@ -97,6 +104,36 @@ while (!cts.IsCancellationRequested)
 host.Stop();
 Console.WriteLine("Stopped.");
 
+static void RunReplay(SimOptions opts, string webRoot)
+{
+    if (!File.Exists(opts.Replay)) { Console.WriteLine($"Recording not found: {opts.Replay}"); return; }
+    var host = new RaceHubHost(new RaceHubOptions { Port = opts.Port, WebRoot = webRoot, Source = "Replay" });
+    host.Log = m => Console.WriteLine($"[web] {m}");
+    if (!opts.Quiet)
+        host.RaceEventRaised += e => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {e}");
+    host.Start();
+    Console.WriteLine($"Replaying {opts.Replay} at {opts.Speed}x — open http://localhost:{opts.Port}/tv");
+
+    var cts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+    var clock = Stopwatch.StartNew();
+    double? first = null;
+    int count = 0;
+    foreach (var sample in RaceHub.Core.Recording.TelemetryReplay.ReadSamples(opts.Replay!))
+    {
+        if (cts.IsCancellationRequested) break;
+        first ??= sample.Timestamp;
+        double due = (sample.Timestamp - first.Value) / opts.Speed;
+        double wait = due - clock.Elapsed.TotalSeconds;
+        if (wait > 0.002) Thread.Sleep(TimeSpan.FromSeconds(Math.Min(wait, 1.0)));
+        host.Push(sample);
+        count++;
+    }
+    Console.WriteLine($"Replay finished ({count} frames). Press Ctrl+C to exit.");
+    while (!cts.IsCancellationRequested) Thread.Sleep(200);
+    host.Stop();
+}
+
 static string FormatTime(double t)
 {
     int m = (int)(t / 60);
@@ -129,6 +166,7 @@ sealed class SimOptions
     public int Stint = 3;
     public int Seed = 1;
     public double Warmup;
+    public string? Replay;
     public bool Quiet;
     public bool Help;
 
@@ -148,6 +186,7 @@ sealed class SimOptions
                 case "--drivers": o.Drivers = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--stint": o.Stint = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--seed": o.Seed = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--replay": o.Replay = Path.GetFullPath(Next()); break;
                 case "--warmup": o.Warmup = double.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--quiet": o.Quiet = true; break;
                 case "-h": case "--help": o.Help = true; break;

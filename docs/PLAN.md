@@ -4,7 +4,7 @@ A SimHub plugin that turns live sim-racing telemetry into a **TV-broadcast-style
 served as a web page to the big TV and to a phone mounted on the rig. It supports **friends taking
 turns (hot-seat)** and drives **WLED lights all over the house** from race events.
 
-Status: **phases 0 and 1 done** (timing engine, web server, simulator, `/tv` page). Next: phase 2, the SimHub plugin.
+Status: **phases 0–2 done** (timing engine, web server, simulator, `/tv`, SimHub plugin, `/driver`, setup guide). Waiting on the first real drive and recordings from AMS2 and AC Rally; next is phase 3 (maps).
 
 ---
 
@@ -337,7 +337,7 @@ Race-hub/
 |---|---|---|
 | **0. Scaffolding** ✅ | Repo structure, build scripts, CI | — |
 | **1. Core + first TV page** ✅ | Run engine (laps + stages) + tests, simulator, server, `/tv` with pedal gauges, input trace, gear/speed/RPM, times and segments | Watch the TV page on simulated data |
-| **2. SimHub plugin** | Adapter, settings tab (URLs + QR), `/driver` phone layout, telemetry recorder, setup guide | **Drive AMS2/ACR and see it on the TV and phone**; send captures |
+| **2. SimHub plugin** ✅ | Adapter, settings tab (URLs + QR), `/driver` phone layout, telemetry recorder, setup guide | **Drive AMS2/ACR and see it on the TV and phone**; send captures |
 | **3. Maps** | Auto-record circuits + stages, circuit view, stage overview + follow-cam, segment colours | See yourself on the map |
 | **4. Hot-seat** | Roster, "Who's driving?", wheel buttons, `/control`, queue, leaderboards, live delta, ghost dots | Hot-lap with friends |
 | **5. WLED** | Discovery, rooms/groups/roles, per-event effects from device presets, restore, quiet hours, DDP live modes, LED preview, house-wide events | Lights react around the house |

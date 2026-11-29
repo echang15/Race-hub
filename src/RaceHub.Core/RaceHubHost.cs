@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
 using System.Diagnostics;
 using System.Threading;
 using Newtonsoft.Json.Linq;
@@ -25,6 +27,50 @@ namespace RaceHub.Core
         public RunEngineOptions Engine { get; set; } = new RunEngineOptions();
     }
 
+    public sealed class DriversSnapshot
+    {
+        public List<Driver> Drivers { get; set; } = new List<Driver>();
+        public string? ActiveDriverId { get; set; }
+    }
+
+    /// <summary>Values exposed as SimHub properties (for Dash Studio, LED profiles, etc.).</summary>
+    public sealed class PublicState
+    {
+        public string ActiveDriverName { get; set; } = "";
+        public string ActiveDriverCode { get; set; } = "";
+        public string ActiveDriverColor { get; set; } = "";
+        public string Phase { get; set; } = "";
+        public double RunTime { get; set; }
+        public int RunNumber { get; set; }
+        public int CurrentSegment { get; set; }
+        public double DeltaToPersonalBest { get; set; }
+        public double DeltaToLeader { get; set; }
+        public bool RunValid { get; set; } = true;
+        public double LastRunTime { get; set; }
+        public string LastRunResult { get; set; } = "";
+        public double PersonalBest { get; set; }
+        public double SessionBest { get; set; }
+        public string SessionBestDriver { get; set; } = "";
+        public string LastSegmentResult { get; set; } = "";
+    }
+
+    /// <summary>A summary for status displays (the SimHub settings tab).</summary>
+    public sealed class HostStatus
+    {
+        public bool ServerRunning { get; set; }
+        public string? ServerError { get; set; }
+        public int Port { get; set; }
+        public int Clients { get; set; }
+        public List<string> Urls { get; set; } = new List<string>();
+        /// <summary>Seconds since the last telemetry frame, or null if none yet.</summary>
+        public double? LastSampleAgeS { get; set; }
+        public string Game { get; set; } = "";
+        public string Track { get; set; } = "";
+        public string Car { get; set; } = "";
+        public string Phase { get; set; } = "";
+        public int Runs { get; set; }
+    }
+
     /// <summary>
     /// Composition root used by both the SimHub plugin and the simulator: feed it telemetry with
     /// <see cref="Push"/>; it runs the timing engine, keeps the roster, and streams state to browsers.
@@ -41,6 +87,7 @@ namespace RaceHub.Core
         private readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private TelemetrySample? _latest;
+        private double _latestAt = double.NaN;
         private int _sampleSeq;
         private int _rosterVersion;
         private Thread? _loop;
@@ -62,7 +109,11 @@ namespace RaceHub.Core
 
         /// <summary>Raised on the host's background thread for every race event (for WLED, SimHub events, logging).</summary>
         public event Action<RaceEvent>? RaceEventRaised;
+        /// <summary>Raised (on the calling thread) after the roster or active driver changes, so it can be saved.</summary>
+        public event Action? RosterChanged;
         public Action<string>? Log { get; set; }
+        /// <summary>Set when the web server could not start (e.g. port already in use).</summary>
+        public string? ServerError { get; private set; }
 
         public void Start()
         {
@@ -79,23 +130,45 @@ namespace RaceHub.Core
                 }
             }
 
-            if (_options.StartServer)
-            {
-                var server = new WebServer(_options.Port, _options.WebRoot)
-                {
-                    DefaultTelemetryHz = _options.TelemetryHz,
-                    Log = m => Log?.Invoke(m),
-                    ApiHandler = HandleApi,
-                };
-                server.ClientConnected += c => c.Send(SnapshotJson());
-                server.MessageReceived += (c, m) => HandleClientMessage(m);
-                server.Start();
-                Server = server;
-            }
+            if (_options.StartServer) StartServer();
 
             _running = true;
             _loop = new Thread(BroadcastLoop) { IsBackground = true, Name = "RaceHub broadcast" };
             _loop.Start();
+        }
+
+        private void StartServer()
+        {
+            var server = new WebServer(_options.Port, _options.WebRoot)
+            {
+                DefaultTelemetryHz = _options.TelemetryHz,
+                Log = m => Log?.Invoke(m),
+                ApiHandler = HandleApi,
+            };
+            server.ClientConnected += c => c.Send(SnapshotJson());
+            server.MessageReceived += (c, m) => HandleClientMessage(m);
+            try
+            {
+                server.Start();
+                Server = server;
+                ServerError = null;
+            }
+            catch (Exception ex)
+            {
+                ServerError = $"Could not start the web server on port {_options.Port}: {ex.Message}";
+                Log?.Invoke(ServerError);
+                server.Stop();
+                Server = null;
+            }
+        }
+
+        /// <summary>Restarts the web server, e.g. after the port setting changed.</summary>
+        public void RestartServer(int port)
+        {
+            Server?.Stop();
+            Server = null;
+            _options.Port = port;
+            StartServer();
         }
 
         public void Stop()
@@ -117,6 +190,7 @@ namespace RaceHub.Core
             {
                 Engine.Process(sample);
                 _latest = sample;
+                _latestAt = Now;
                 _sampleSeq++;
             }
             _wake.Set();
@@ -133,7 +207,89 @@ namespace RaceHub.Core
                 _rosterVersion++;
             }
             _wake.Set();
+            RosterChanged?.Invoke();
             return true;
+        }
+
+        /// <summary>Replaces the roster (e.g. from saved settings). Call before or after Start.</summary>
+        public void LoadRoster(IEnumerable<Driver> drivers, string? activeDriverId)
+        {
+            lock (_sync)
+            {
+                Roster.Load(drivers, activeDriverId);
+                if (Roster.ActiveDriverId == null && Roster.All.Count > 0) Roster.SetActive(Roster.All[0].Id);
+                _rosterVersion++;
+            }
+            _wake.Set();
+        }
+
+        public DriversSnapshot GetDrivers()
+        {
+            lock (_sync)
+            {
+                return new DriversSnapshot
+                {
+                    Drivers = Roster.All.Select(d => d.Clone()).ToList(),
+                    ActiveDriverId = Roster.ActiveDriverId,
+                };
+            }
+        }
+
+        public PublicState GetPublicState()
+        {
+            lock (_sync)
+            {
+                var run = Engine.Current;
+                var combo = Engine.Combo;
+                var active = Roster.Active;
+                var last = Engine.LastCompleted;
+                var stats = active != null && combo != null ? combo.Stats(active.Id) : null;
+                var sb = combo?.SessionBest;
+                string lastSeg = "";
+                if (run != null && run.SegmentIndex > 0) lastSeg = run.SegmentResults[run.SegmentIndex - 1].ToString();
+                else if (last != null && last.SegmentResults.Length > 0) lastSeg = last.SegmentResults[last.SegmentResults.Length - 1].ToString();
+                return new PublicState
+                {
+                    ActiveDriverName = active?.Name ?? "",
+                    ActiveDriverCode = active?.Code ?? "",
+                    ActiveDriverColor = active?.Color ?? "",
+                    Phase = Engine.Phase.ToString(),
+                    RunTime = run?.Elapsed ?? 0,
+                    RunNumber = run?.Number ?? 0,
+                    CurrentSegment = run != null ? run.SegmentIndex + 1 : 0,
+                    DeltaToPersonalBest = Engine.DeltaToPersonalBest ?? 0,
+                    DeltaToLeader = Engine.DeltaToLeader ?? 0,
+                    RunValid = run?.CountsSoFar ?? true,
+                    LastRunTime = last != null && !double.IsNaN(last.Time) ? last.Time : 0,
+                    LastRunResult = last?.Result.ToString() ?? "",
+                    PersonalBest = stats?.Best?.Time ?? 0,
+                    SessionBest = sb?.Time ?? 0,
+                    SessionBestDriver = sb != null ? (Roster.Find(sb.DriverId)?.Code ?? "") : "",
+                    LastSegmentResult = lastSeg,
+                };
+            }
+        }
+
+        public HostStatus GetStatus()
+        {
+            lock (_sync)
+            {
+                var combo = Engine.Combo;
+                return new HostStatus
+                {
+                    ServerRunning = Server?.IsRunning ?? false,
+                    ServerError = ServerError,
+                    Port = _options.Port,
+                    Clients = Server?.Clients.Count ?? 0,
+                    Urls = WebServer.LanUrls(_options.Port),
+                    LastSampleAgeS = double.IsNaN(_latestAt) ? (double?)null : Now - _latestAt,
+                    Game = combo?.GameName ?? "",
+                    Track = combo?.TrackName ?? "",
+                    Car = combo?.CarName ?? "",
+                    Phase = Engine.Phase.ToString(),
+                    Runs = combo?.Runs.Count(r => r.Completed) ?? 0,
+                };
+            }
         }
 
         public void CycleDriver(int direction)
@@ -152,6 +308,7 @@ namespace RaceHub.Core
                 _rosterVersion++;
             }
             _wake.Set();
+            RosterChanged?.Invoke();
             return d;
         }
 
@@ -164,6 +321,7 @@ namespace RaceHub.Core
                 if (ok) _rosterVersion++;
             }
             _wake.Set();
+            if (ok) RosterChanged?.Invoke();
             return ok;
         }
 
@@ -177,11 +335,22 @@ namespace RaceHub.Core
                 if (ok)
                 {
                     _rosterVersion++;
-                    if (wasActive) Engine.OnActiveDriverChanged(null, Now);
+                    if (wasActive)
+                    {
+                        if (Roster.All.Count > 0) Roster.SetActive(Roster.All[0].Id);
+                        Engine.OnActiveDriverChanged(Roster.ActiveDriverId, Now);
+                    }
                 }
             }
             _wake.Set();
+            if (ok) RosterChanged?.Invoke();
             return ok;
+        }
+
+        /// <summary>Applies changed timing options (segment counts etc.); affects tracks seen from now on.</summary>
+        public void ConfigureEngine(Action<RunEngineOptions> configure)
+        {
+            lock (_sync) configure(Engine.Options);
         }
 
         public void InvalidateRun()

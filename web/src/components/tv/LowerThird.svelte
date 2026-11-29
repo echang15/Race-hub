@@ -66,10 +66,10 @@
 
   function setDelta(box: HTMLDivElement, el: HTMLSpanElement, value: number | undefined) {
     if (!box || !el) return;
-    if (value == null) {
-      el.textContent = '—';
+    if (value == null || Math.abs(value) < 0.0005) {
+      el.textContent = value == null ? '—' : '0.000';
       box.style.background = '#232838';
-      box.style.color = '#a3a7b2';
+      box.style.color = value == null ? '#a3a7b2' : '#efefef';
       return;
     }
     el.textContent = formatDelta(value, Math.abs(value) < 10 ? 3 : 1);

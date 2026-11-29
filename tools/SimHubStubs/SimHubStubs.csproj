@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Compile-only stand-ins for SimHub's own DLLs (SimHub.Plugins, GameReaderCommon, SimHub.Logging),
+    so the plugin can be built and checked in CI / on machines without SimHub. They contain only the
+    members Race Hub uses, with the signatures used by published SimHub plugins. Never shipped:
+    on a PC with SimHub installed, the plugin builds against the real DLLs instead.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+
+</Project>

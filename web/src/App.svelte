@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Driver from './views/Driver.svelte';
   import Home from './views/Home.svelte';
   import Tv from './views/Tv.svelte';
 
@@ -8,6 +9,8 @@
 
 {#if path === '/tv'}
   <Tv />
+{:else if path === '/driver'}
+  <Driver />
 {:else}
   <Home />
 {/if}

@@ -2,8 +2,7 @@
   import { onMount } from 'svelte';
   import { fly } from 'svelte/transition';
   import { live } from '../../lib/live.svelte';
-  import { formatDelta, formatTime, invalidReasonText } from '../../lib/format';
-  import { RESULT } from '../../lib/theme';
+  import { describeEvent } from '../../lib/events';
   import type { RaceEvent } from '../../lib/types';
 
   // Broadcast banners for big moments. The same events will drive WLED effects in phase 5, so the
@@ -27,30 +26,8 @@
   let seq = 0;
 
   function toBanner(e: RaceEvent): BannerItem | null {
-    const d = live.driver(e.driverId);
-    const stage = e.kind === 'stage';
-    switch (e.name) {
-      case 'sessionRecord': {
-        const prev = live.driver(e.previousHolderId);
-        const parts = [formatTime(e.time)];
-        if (e.deltaSB != null) parts.push(formatDelta(e.deltaSB));
-        if (prev && prev.id !== d?.id) parts.push(`beats ${prev.code}`);
-        return { id: ++seq, priority: 5, title: stage ? 'Fastest stage' : 'Fastest lap', name: d?.name, detail: parts.join('   '), color: RESULT.sessionBest.fill, ink: '#fff', accent: d?.color, duration: 5500 };
-      }
-      case 'personalBest':
-        return { id: ++seq, priority: 4, title: 'Personal best', name: d?.name, detail: [formatTime(e.time), e.deltaPB != null ? formatDelta(e.deltaPB) : ''].join('   '), color: RESULT.personalBest.fill, ink: '#fff', accent: d?.color, duration: 4500 };
-      case 'runInvalidated':
-        return { id: ++seq, priority: 3, title: stage ? 'Stage invalid' : 'Lap deleted', name: d?.name, detail: invalidReasonText(e.reason), color: '#4a4d57', ink: '#fff', accent: d?.color, duration: 3500 };
-      case 'driverChanged':
-        if (!d) return null;
-        return { id: ++seq, priority: 6, title: 'Driver change', name: d.name, detail: 'now driving', color: '#232838', ink: '#efefef', accent: d.color, duration: 4500 };
-      case 'carReset':
-        return { id: ++seq, priority: 2, title: 'Reset', name: d?.name, detail: e.value ? `${e.value} this stage` : '', color: '#d29e00', ink: '#0b0b0b', accent: d?.color, duration: 3000 };
-      case 'bigImpact':
-        return { id: ++seq, priority: 2, title: 'Big moment', name: d?.name, detail: e.value ? `${e.value.toFixed(1)} g` : '', color: '#c22d34', ink: '#fff', accent: d?.color, duration: 3000 };
-      default:
-        return null;
-    }
+    const m = describeEvent(e, (id) => live.driver(id));
+    return m ? { id: ++seq, ...m } : null;
   }
 
   function show(next: BannerItem) {

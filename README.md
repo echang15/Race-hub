@@ -9,7 +9,21 @@ Main games: **Automobilista 2** (circuit laps) and **Assetto Corsa Rally** (poin
 
 ![TV broadcast page, circuit mode](docs/screenshots/tv-circuit.png)
 
-The full plan is in [docs/PLAN.md](docs/PLAN.md).
+![Driver display on a mounted iPhone Pro Max](docs/screenshots/driver-iphone.png)
+
+**New here? Follow the [setup guide](docs/SETUP.md).** It goes step by step from a fresh PC to the
+TV and iPhone showing live data. The full plan is in [docs/PLAN.md](docs/PLAN.md).
+
+## Install on your sim PC (short version)
+
+1. Install the .NET 8 SDK and Node.js LTS:
+   `winget install --id Microsoft.DotNet.SDK.8 -e` and `winget install --id OpenJS.NodeJS.LTS -e`.
+2. Download this repository.
+3. Close SimHub, then double-click **`install.cmd`**.
+4. Start SimHub, enable **Race Hub**, and open its tab for the TV and phone links.
+
+Details, game settings, the TV laptop, the iPhone and troubleshooting are in
+[docs/SETUP.md](docs/SETUP.md).
 
 ## Status
 
@@ -17,13 +31,23 @@ The full plan is in [docs/PLAN.md](docs/PLAN.md).
 |---|---|---|
 | 0 | Project setup, build, CI | ✅ done |
 | 1 | Timing engine (laps + stages), web server, simulator, `/tv` page | ✅ done |
-| 2 | SimHub plugin, `/driver` phone page, telemetry recorder | next |
-| 3 | Recorded track & stage maps | |
+| 2 | SimHub plugin, `/driver` phone page, telemetry recorder, setup guide | ✅ done (awaiting your first real drive) |
+| 3 | Recorded track & stage maps | next |
 | 4 | Hot-seat roster, "Who's driving?", `/control`, saved leaderboards, ghosts | |
 | 5 | WLED discovery, rooms, effects | |
 | 6 | Rally tuning, broadcast polish, release | |
 
 ## What works today
+
+- **SimHub plugin** (`RaceHub.dll`):
+  - reads SimHub's game data for any sim, by property name, so missing values never break it
+  - settings tab with dashboard links, a driver roster, timing options, demo mode, a telemetry
+    recorder, and port/firewall help
+  - publishes SimHub properties, events and wheel-button actions (`RaceHub.NextDriver`, …)
+- **`/driver` page** for a mounted iPhone (landscape, safe-area aware):
+  - big gap to your best, plus the clock, gear, shift lights, sector colours and pedals
+  - tap your name to change who's driving
+- **Setup page** (`/`) with QR codes for the phone and the TV.
 
 - **Timing engine** (`src/RaceHub.Core`), with no SimHub dependency:
   - circuit laps and rally stages
@@ -67,6 +91,7 @@ Open `http://localhost:8899/tv`. Other devices on your network use the URL the s
 | `--stint N` | Laps/stages per driver before swapping |
 | `--drivers N` | 1–4 demo drivers |
 | `--port N` | Web port (default 8899) |
+| `--replay FILE` | Play back a recording from the SimHub plugin |
 
 ### Developing the web app
 
@@ -100,11 +125,17 @@ integration test drives the real HTTP/WebSocket server.
 
 ```
 src/RaceHub.Core/        timing engine, drivers, protocol, web server, simulation (netstandard2.0)
-src/RaceHub.Simulator/   console app that runs the demo session (net8.0)
+src/RaceHub.SimHub/      SimHub plugin: adapter + settings tab (net48, one RaceHub.dll)
+src/RaceHub.Simulator/   console app: demo session or --replay of a recording (net8.0)
+tools/SimHubStubs/       compile-only SimHub API stand-ins for CI
+tools/tv-kiosk.cmd       opens the TV page full screen on the TV laptop
+build.ps1, install.cmd   build + install into SimHub (uninstall.cmd removes it)
 tests/RaceHub.Core.Tests xUnit tests
-web/                     Svelte + TypeScript dashboards (/tv now; /driver and /control next)
+web/                     Svelte + TypeScript dashboards: /tv, /driver, setup page (/control in phase 4)
 docs/PLAN.md             build plan
 ```
 
-The SimHub adapter (`src/RaceHub.SimHub`) arrives in phase 2. It has to be compiled on a Windows
-PC with SimHub installed, because it references SimHub's own DLLs, which can't be committed here.
+The SimHub plugin (`src/RaceHub.SimHub`) compiles all of RaceHub.Core into one `RaceHub.dll`.
+- On a PC with SimHub it builds against SimHub's own DLLs, which can't be committed here.
+- Elsewhere (CI, Linux) it builds against compile-only stubs in `tools/SimHubStubs`. That checks
+  the code compiles, but the result can't be installed.
