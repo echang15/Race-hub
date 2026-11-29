@@ -4,7 +4,7 @@ A SimHub plugin that turns live sim-racing telemetry into a **TV-broadcast-style
 served as a web page to the big TV and to a phone mounted on the rig. It supports **friends taking
 turns (hot-seat)** and drives **WLED lights all over the house** from race events.
 
-Status: **plan only, no code yet.**
+Status: **phases 0 and 1 done** (timing engine, web server, simulator, `/tv` page). Next: phase 2, the SimHub plugin.
 
 ---
 
@@ -65,7 +65,7 @@ Status: **plan only, no code yet.**
 |---|---|
 | SimHub adapter | C#, .NET Framework 4.8, WPF settings tab (`IPlugin`, `IDataPlugin`, `IWPFSettingsV2`) |
 | Core / WLED / server | C#, .NET Standard 2.0. It loads inside SimHub *and* runs in the cross-platform simulator and tests. |
-| Web server | EmbedIO in managed-TCP mode: HTTP + WebSocket, no admin rights or `netsh` setup needed |
+| Web server | Built-in HTTP + WebSocket server on a raw TcpListener: no extra DLLs to clash with other SimHub plugins, no admin rights or `netsh` setup needed. (Changed from the EmbedIO plan to avoid DLL conflicts entirely.) |
 | WLED discovery | mDNS browse plus a direct scan of your local network, with no extra services needed |
 | JSON | Newtonsoft.Json, **using SimHub's bundled copy** to avoid DLL conflicts |
 | Frontend | TypeScript + Svelte + Vite. Canvas for 60 fps gauges, traces and maps; DOM/CSS for text. No CDNs, so it works offline. |
@@ -335,8 +335,8 @@ Race-hub/
 
 | Phase | Deliverable | You can… |
 |---|---|---|
-| **0. Scaffolding** | Repo structure, build scripts, CI | — |
-| **1. Core + first TV page** | Run engine (laps + stages) + tests, simulator, server, `/tv` with pedal gauges, input trace, gear/speed/RPM, times and segments | Watch the TV page on simulated data |
+| **0. Scaffolding** ✅ | Repo structure, build scripts, CI | — |
+| **1. Core + first TV page** ✅ | Run engine (laps + stages) + tests, simulator, server, `/tv` with pedal gauges, input trace, gear/speed/RPM, times and segments | Watch the TV page on simulated data |
 | **2. SimHub plugin** | Adapter, settings tab (URLs + QR), `/driver` phone layout, telemetry recorder, setup guide | **Drive AMS2/ACR and see it on the TV and phone**; send captures |
 | **3. Maps** | Auto-record circuits + stages, circuit view, stage overview + follow-cam, segment colours | See yourself on the map |
 | **4. Hot-seat** | Roster, "Who's driving?", wheel buttons, `/control`, queue, leaderboards, live delta, ghost dots | Hot-lap with friends |
@@ -345,6 +345,19 @@ Race-hub/
 | *Later* | Multi-stage rally totals, online-opponent markers, custom sections drawn on the map | — |
 
 ---
+
+### Notes from phase 1
+
+- **Colours are validated for colour-blind viewers** against the dark panel surface.
+  - Pedals use clutch `#338ced`, brake `#c22d34`, throttle `#1db865`, which pass every check.
+  - Purple/green/yellow results always carry a time, a signed delta or a text tag (BEST / PB).
+  - Driver colours use a fixed, validated 8-colour order.
+- **Rally finishes**:
+  - A stage finish from progress alone waits up to 1.5 s for the game's official time, if the
+    game reports one.
+  - A run whose time is corrected afterwards is re-ranked.
+- **Live map**: until phase 3, the `/tv` map is built in the browser from live coordinates. Phase 3
+  swaps in recorded, saved maps; the drawing code stays.
 
 ## 9. Risks and mitigations
 

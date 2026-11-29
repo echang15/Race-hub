@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Core library: no SimHub dependency.
+    netstandard2.0 so it loads inside SimHub (.NET Framework 4.8) and also runs
+    in the cross-platform simulator and tests.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>RaceHub.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SimHub ships its own Newtonsoft.Json 13.x; the SimHub adapter will not copy this DLL. -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+</Project>
