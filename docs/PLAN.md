@@ -1,252 +1,295 @@
-# Race Hub — Build Plan
+# Race Hub — Build Plan (v2)
 
 A SimHub plugin that turns live sim-racing telemetry into a **TV-broadcast-style dashboard**,
-served as a web page to any device on your home network (big TV + iPhone). It supports a
-**roster of friends taking turns hot-lapping** and fires **WLED lighting effects** on race events.
+served as a web page to the big TV and to a phone mounted on the rig. It supports **friends taking
+turns (hot-seat)** and drives **WLED lights all over the house** from race events.
 
-Status: **plan only, no code yet.** Section 10 lists the open questions.
-
----
-
-## 1. How I read the request (correct anything that's wrong)
-
-| You asked for | How I read it |
-|---|---|
-| "gas, brake, throttle, power" | Gas and throttle are the same input. Show **throttle, brake, clutch (optional), steering**, plus gear/speed/RPM. I read **"power"** as engine power output (kW/hp), but only some games report it. Fallback: RPM + shift bar. **→ Question 2** |
-| "lap and section times" | Current/last/best lap, plus **sector times** from the game (usually 3). Optional **custom sections** you draw on the map, and finer **mini-sectors** used for comparisons and lighting. If a game has no sectors, the lap is split evenly. |
-| "graphical overlay of the track + position marker" | A track outline recorded automatically from telemetry, with a smooth moving car dot, sector boundaries and sector colouring. |
-| "multiple drivers, hot lap with friends" | **Hot-seat**: one rig with friends taking turns. One active driver at a time, picked from the phone or a wheel button. Laps go on a shared leaderboard. Friends on separate rigs could come later. **→ Question 3** |
-| "WLED effects" | Lighting reacts to sector results (faster or slower), lap completion, personal/session bests and more (Section 4.5). |
-| "large TV + iPhone 1 Pro Max" | Separate layouts for the TV and the phone. I assume iPhone 11 or 17 Pro Max, so I design for 390–440 px wide in both orientations. |
-| Which sim? | Not stated. I'll stay game-agnostic by using SimHub's normalized data. **→ Question 1** |
+Status: **plan only, no code yet.**
 
 ---
 
-## 2. Architecture
+## 0. Your answers so far
+
+| Topic | Your answer | What it changes |
+|---|---|---|
+| Sims | **Automobilista 2** (main), **Assetto Corsa Rally** | Two kinds of run: **circuit laps** (AMS2) and **point-to-point rally stages** (ACR). Rally uses splits instead of sectors, an open-ended stage map instead of a loop, and treats resets differently. |
+| Inputs | **Gas, brake, clutch as matching gauges** | Three pedal gauges in one consistent broadcast style. "Power" is dropped. Gear/speed/RPM stay as secondary info. |
+| Drivers | **Hot-seat** on one rig | One active driver at a time. The incoming driver picks themselves on the rig's phone or with a wheel button. |
+| WLED | **Devices all over the house — wants discovery and options** | Automatic device discovery, rooms/zones, per-device roles and settings, house-wide events (Section 4.5). |
+| TV | **HDMI from a separate laptop** | A full desktop browser in kiosk mode. The TV's speakers also make **broadcast audio** possible. |
+| Phone | **iPhone Pro Max, mounted on the rig** | The phone becomes the **driver's display**: landscape, glanceable, and also where drivers sign in. |
+
+---
+
+## 1. Architecture
 
 ```
- ┌──────────────┐    ┌──────────────────────────── Windows sim PC ─────────────────────────────┐
- │  Sim / game  │───▶│ SimHub                                                                   │
- └──────────────┘    │  └─ Race Hub plugin                                                      │
-                     │      ├─ SimHub adapter (thin)  GameData ─▶ TelemetrySample  @60 Hz       │
-                     │      ├─ Core (no SimHub dependency)                                      │
-                     │      │    ├─ Timing engine   laps · sectors · mini-sectors · live delta  │
-                     │      │    ├─ Track map       record · store · project position           │
-                     │      │    ├─ Drivers         roster · active driver · leaderboard · laps │
-                     │      │    └─ Event bus       SectorCompleted, LapCompleted, PB, …        │
-                     │      ├─ WLED engine          JSON API (presets) + DDP UDP (live frames)  │──▶ WLED controllers
-                     │      ├─ Web server           static files + WebSocket, port 8899         │
-                     │      └─ WPF settings tab inside SimHub (URL/QR, drivers, WLED, maps)     │
-                     └────────────────────────────────────┬─────────────────────────────────────┘
-                                                          │ WebSocket JSON over home Wi-Fi/LAN
-                         ┌────────────────────────────────┼─────────────────────────────┐
-                         ▼                                ▼                             ▼
-                   /tv  (big TV)                  /phone (iPhone)               /control (any phone)
+ ┌──────────── Sim PC (Windows) ─────────────────────────────────────────────────┐
+ │ AMS2 / AC Rally ──shared memory──▶ SimHub                                     │
+ │                                     └─ Race Hub plugin                        │
+ │                                          ├─ SimHub adapter (thin, 60 Hz)      │
+ │                                          ├─ Core (no SimHub dependency)       │
+ │                                          │   ├─ Run engine: laps & stages     │
+ │                                          │   ├─ Track/stage maps              │
+ │                                          │   ├─ Drivers & leaderboards        │
+ │                                          │   └─ Event bus                     │
+ │                                          ├─ WLED engine: discovery, zones,    │──▶ WLED devices around the house
+ │                                          │   effects (JSON API + DDP)         │
+ │                                          ├─ Web server + WebSocket :8899      │
+ │                                          └─ Settings tab inside SimHub        │
+ └──────────────────────────────────────────────┬────────────────────────────────┘
+                                                │ home network
+               ┌────────────────────────────────┼──────────────────────────┐
+               ▼                                ▼                          ▼
+   TV laptop (HDMI) → /tv            iPhone on rig → /driver       friends' phones → /control
+   kiosk browser, TV audio           landscape driver display      queue, leaderboard
 ```
 
 **Design decisions**
 
-1. **Core logic has no SimHub dependency.** Timing, track map, drivers, WLED and the web server
-   live in a plain .NET Standard 2.0 library. The SimHub part is a thin adapter.
-   - This lets the core be unit-tested on any OS.
-   - It also lets the core run from a **telemetry simulator**, so the dashboard and lighting can be
-     built and demoed without SimHub or a game running.
-2. **Custom web dashboard rather than SimHub Dash Studio.** Dash Studio is good for gauges, but a
-   web stack makes the broadcast layout, animations, track map, ghost cars and phone/TV responsive
-   layouts much easier.
-   - We still **expose our values as SimHub properties, events and actions**, so Dash Studio
-     dashboards and SimHub's own LED profiles can reuse them.
-3. **The plugin talks to WLED directly.** SimHub's Ambient Lights can drive WLED, but it can't react
-   to our custom events, such as a friend beating your sector.
-   - Exposed properties keep that path open if you prefer it.
-   - Don't drive the same WLED from both, or they'll fight over it.
+1. **Core logic has no SimHub dependency.** Timing, maps, drivers, WLED and the web server live in a
+   plain .NET library, so I can build and test it here with a **telemetry simulator**. The SimHub
+   part is a thin adapter you compile on your PC.
+2. **Custom web dashboard** rather than SimHub Dash Studio. A web stack gives the broadcast look,
+   track map, ghost cars and separate TV/phone layouts.
+   - Our values are still published into SimHub as properties, events and actions. That gives you
+     wheel-button bindings and lets Dash Studio reuse them.
+3. **The plugin drives WLED directly.** This allows custom events, such as a friend beating your
+   split. Don't also drive the same devices from SimHub's Ambient Lights module; they'll fight.
 
 ---
 
-## 3. Tech stack
+## 2. Tech stack
 
-| Part | Choice | Why |
+| Part | Choice |
+|---|---|
+| SimHub adapter | C#, .NET Framework 4.8, WPF settings tab (`IPlugin`, `IDataPlugin`, `IWPFSettingsV2`) |
+| Core / WLED / server | C#, .NET Standard 2.0. It loads inside SimHub *and* runs in the cross-platform simulator and tests. |
+| Web server | EmbedIO in managed-TCP mode: HTTP + WebSocket, no admin rights or `netsh` setup needed |
+| WLED discovery | mDNS browse plus a direct scan of your local network, with no extra services needed |
+| JSON | Newtonsoft.Json, **using SimHub's bundled copy** to avoid DLL conflicts |
+| Frontend | TypeScript + Svelte + Vite. Canvas for 60 fps gauges, traces and maps; DOM/CSS for text. No CDNs, so it works offline. |
+| Storage | JSON files in `SimHub\PluginsData\RaceHub\` (drivers, runs, maps, WLED setup) |
+| Tests | xUnit for the core; Playwright screenshots at TV size (1920×1080) and iPhone Pro Max landscape |
+
+---
+
+## 3. One timing model for circuits and stages
+
+Everything is a **run** made of **segments**:
+
+| | Circuit (AMS2) | Rally stage (AC Rally) |
 |---|---|---|
-| SimHub adapter | C#, .NET Framework 4.8, WPF | What SimHub plugins require (`IPlugin`, `IDataPlugin`, `IWPFSettingsV2`) |
-| Core / server | C#, .NET Standard 2.0 | Loads inside SimHub *and* runs in the cross-platform simulator/tests |
-| Web server | EmbedIO in its managed-TCP mode | HTTP + WebSocket. Needs no admin rights and no `netsh urlacl`. Falls back to a small hand-rolled server if it conflicts with other SimHub plugins' DLLs. |
-| JSON | Newtonsoft.Json, **referencing SimHub's bundled copy** | Avoids DLL version conflicts |
-| Frontend | TypeScript + Svelte + Vite | Small, fast and reactive. **Canvas** for 60 fps graphics (pedal traces, map, gauges); DOM/CSS for text panels. No CDNs, so it works on an offline LAN. |
-| Persistence | JSON files in `SimHub\PluginsData\RaceHub\` | Human-readable and easy to back up. Switch to LiteDB if it grows. |
-| Tests | xUnit (core), Playwright (UI screenshots at TV and iPhone sizes) | |
+| Run | One lap (repeats) | One stage, start → finish |
+| Segments | Game sectors (AMS2 gives 3) + optional mini-sectors | In-game splits if SimHub reports them, otherwise distance-based splits (default 4, editable) |
+| Progress | Track % (0→1, wraps) | Stage distance % (0→1, ends) |
+| Map | Closed loop | Open path, often 5–15 km |
+| Reset / teleport | Aborts the lap | **Recovery is part of rally**: the run continues, the reset is counted and a "RESET" banner shows. Restarting the stage aborts the run. |
+| Validity | AMS2 lap-invalidated flag (track limits) + manual invalidate | Manual invalidate. Recoveries are shown, not penalized. |
+| Leaderboard key | Track + layout + car | Stage + car |
+
+Run type is detected from the game, and from whether the recorded path is a loop. It can be
+overridden in settings.
 
 ---
 
 ## 4. Components
 
 ### 4.1 SimHub adapter
-- `DataUpdate()` runs on SimHub's ~60 Hz data thread. It must be fast (well under 1 ms):
-  - map `GameData` to a `TelemetrySample`
-  - skip frames while paused, in menus or in replays
-  - push the sample to the core
-  - never block on network or disk; sends happen on background threads
-- Inputs used, where the game provides them:
-  - pedals and controls: throttle, brake, clutch, steering
-  - speed, gear, RPM, max RPM, power
-  - position and timing: track position %, `CarCoordinates`, lap counter, current/last/best lap time
-  - sector index and sector times
-  - status: lap-valid flag, in-pit/pit-lane, pit limiter, flags, ABS/TC active
-  - identity: track ID/length, car ID, game name
-  - online opponents (later)
-- **SimHub properties** (usable in Dash Studio / LED profiles): `RaceHub.ActiveDriver`,
-  `RaceHub.LiveDeltaToPB`, `RaceHub.LiveDeltaToLeader`, `RaceHub.LastSectorResult`, etc.
-- **SimHub actions** (bind to wheel buttons): `RaceHub.NextDriver`, `RaceHub.PrevDriver`,
-  `RaceHub.InvalidateLap`, `RaceHub.ResetSession`.
-- **SimHub events**: `RaceHub.SectorPurple/Green/Yellow`, `RaceHub.PersonalBest`, `RaceHub.SessionBest`.
-- **Settings tab**:
-  - dashboard URLs + QR code to scan with the phone
-  - port
-  - driver roster
-  - WLED devices and event→effect mapping, with **Test** buttons
-  - track map management (re-record, delete, import)
+- **Data loop**: `DataUpdate()` (~60 Hz) maps SimHub's normalized game data to a `TelemetrySample`.
+  - It skips paused, menu and replay frames.
+  - It never blocks; network and disk work happens on background threads.
+- **Inputs used**:
+  - pedals: throttle, brake, clutch
+  - car: steering, speed, gear, RPM / max RPM, G-forces (for big-impact detection), pit / pit-limiter
+  - position and timing: track/stage %, world coordinates, lap count, current/last/best times, sector
+    index and times, lap-invalid flag
+  - session: flags, track/layout ID, car ID, game
+- **SimHub properties**, e.g. `RaceHub.ActiveDriver`, `RaceHub.LiveDeltaToPB`, `RaceHub.LastSegmentResult`.
+- **SimHub actions** for wheel buttons: `NextDriver`, `PrevDriver`, `InvalidateRun`, `ResetSession`.
+- **SimHub events**: `SegmentPurple/Green/Yellow`, `PersonalBest`, `SessionRecord`.
+- **Settings tab**: dashboard URLs + QR codes, drivers, WLED discovery and setup, maps, port.
+- **Telemetry recorder toggle**: saves raw sessions to a file.
+  - It's used to confirm exactly what AMS2 and AC Rally report through SimHub.
+  - The recordings become replay files for the simulator and for tests.
 
-### 4.2 Timing engine
-- **Lap detection**: the game's lap counter and `LastLapTime` are authoritative. Fallback: track %
-  wrapping from ~1 back to ~0, timed by the plugin.
-- **Sectors**: from the game's sector index and times when available, otherwise from boundaries
-  set as track %. Handles the game reporting sector times a few frames late.
-- **Custom sections / mini-sectors**: user-defined boundaries, or N equal slices (default 12).
-  Used for finer colouring on the map and for lighting triggers.
-- **Result colours on every sector and lap** (F1 convention):
+### 4.2 Run engine
+- **Run detection**: game run counter and timers are authoritative. Fallback: progress-% logic timed
+  by the plugin. It handles late sector times, pauses, the out-lap, pit lane and stage restarts.
+- **Segment colours** (F1 convention):
   - **purple**: fastest of anyone this session
   - **green**: your personal best
-  - **yellow**: slower than your best
-  - A setting switches the comparison to *previous lap* instead of *personal best*.
-- **Live delta**: each driver's best lap is stored as a track-distance → time trace. The delta is
-  current time minus reference time at the same distance, interpolated. Computed against your own
-  PB and against the session leader.
-- **Also tracked**:
-  - theoretical best (sum of best sectors)
-  - lap validity (game flag + manual "invalidate" button)
-  - out-lap / in-lap / pit detection
-  - **reset/teleport detection** (a large position jump aborts the lap)
-  - pause handling
-- **Events emitted**: `LapStarted`, `SectorCompleted{result}`, `LapCompleted{result}`, `PersonalBest`,
-  `SessionBest`, `LapInvalidated`, `DriverChanged`, `PitEntry/Exit`, `FlagChanged`,
-  `TrackChanged`, `SessionReset`.
+  - **yellow**: slower
+  - Option to compare against your *previous run* instead.
+- **Live delta**: computed against your PB and against the session leader. Each best run is stored
+  as a distance → time trace and interpolated at your current distance.
+- **Also tracked**: theoretical best (sum of best segments), reset count for stages, big-impact
+  detection (G-force spike).
+- **Events**: `RunStarted`, `SegmentCompleted{result}`, `RunCompleted{result}`, `PersonalBest`,
+  `SessionRecord`, `RunInvalidated`, `CarReset`, `BigImpact`, `DriverChanged`, `NextDriverUp`,
+  `PitEntry/Exit`, `FlagChanged`, `TrackChanged`, `SessionReset`.
 
-### 4.3 Track map
-- **Automatic recording**: during the first clean lap on a new track, sample world X/Z
-  (`CarCoordinates`) every ~2 m of distance. Then:
-  - smooth the line, simplify it and close the loop
-  - normalize it and rotate it to fit a 16:9 or portrait box
-  - save it per track ID
-- **Fallback for games without live world coordinates** (notably iRacing): rebuild the path from
-  speed + heading over one lap, then correct the loop-closure error. SVG import is also possible.
-- **Marker**: placed by track % along the recorded path, so it's smooth and consistent. The client
-  interpolates between 30 Hz updates at the display's refresh rate.
-- **Overlays**:
-  - start/finish line and sector boundaries
-  - **sections coloured by your last result** (purple/green/yellow)
-  - **ghost dots**: each friend's best lap replayed against your current lap clock, so you can
-    see who you're "racing"
-  - online opponents (later)
+### 4.3 Track & stage maps
+- **Recording**: done automatically on the first clean run of each track or stage, from world
+  coordinates.
+  - The path is sampled about every 2 m, smoothed and simplified, then saved per track/stage.
+  - Loops are closed; stages are left open.
+  - A re-record button is available.
+- **Display**:
+  - **Circuit view**: full layout with the car dot, coloured sectors and start/finish.
+  - **Stage view**:
+    - The TV shows a full-stage overview plus a **zoomed follow-cam inset**, because a 10 km stage is
+      too small to read at full size.
+    - The phone shows the follow-cam, rotated so the direction of travel points up.
+  - **Ghost dots**: each friend's best run replayed against your current run clock.
+- **Marker**: placed by progress % along the recorded path, and smoothed on screen at the display's
+  refresh rate.
 
-### 4.4 Drivers & sessions
+### 4.4 Drivers (hot-seat)
 - **Roster**: name, 3-letter broadcast code (e.g. `ALX`), colour, optional photo.
-- **Choosing the active driver** (three ways):
-  - the phone **control page**
-  - the SimHub settings tab
-  - a **wheel button** (SimHub action)
-  - An optional "up next" queue sits on top of these.
-- **Rule**: a lap belongs to whoever was active when it started. Switching driver mid-lap voids it.
-- **Leaderboard** per track + car (+ game), with a *today* view and an *all-time* view. It shows:
-  - best lap, gap to leader, sector bests with colours, lap count
-  - theoretical best
-- **Stored laps**: the best few laps per driver per combo, each with its telemetry trace
-  (track %, speed, throttle, brake, gear, x/z at ~20 Hz, about 100 KB per lap). Ghosts, deltas
-  and comparison charts use these traces.
+- **"Who's driving?" on the rig's phone**: while the car is stopped in the pits or in menus, the
+  mounted phone shows the roster. The incoming driver taps their name.
+  - Wheel buttons (`NextDriver`/`PrevDriver`) also work.
+  - So does the `/control` page on any phone.
+- **Up-next queue**: when the driver changes, the house lights call the next person (Section 4.5).
+- **Rule**: a run belongs to whoever was active when it started. Switching mid-run voids it.
+- **Leaderboards** per track+layout+car or stage+car, with *today* and *all-time* views.
+  - Columns: best, gap, segment colours, run count, theoretical best.
+  - The best few runs per driver are stored with their traces, for ghosts and comparisons.
 
-### 4.5 WLED integration
-- **Devices**: multiple controllers. Each has an IP address, LED count, optional segment and a
-  role, e.g. "rig strip" or "TV backlight".
-- **Two output channels**:
-  1. **JSON API** (`POST /json/state`): apply a **WLED preset** or an inline effect for N seconds,
-     then restore the ambient preset. This lets you design fancy effects in WLED's own UI and just
-     map them to events.
-  2. **DDP realtime UDP (port 4048)**: the plugin renders frames itself at 30–60 fps. Used for live
-     modes and precisely timed flashes. WLED returns to its own state automatically when frames
-     stop.
-- **Effect engine**:
-  - priority queue: flags/celebrations > lap > sector > live > ambient
-  - cooldowns and minimum durations
-  - merging: the S3 flash at the line gets absorbed into the lap-result effect, not stacked on it
-  - one live mode per device
-- **Event → effect mapping** is editable in settings, with **Test** buttons. An **LED preview strip**
-  on the control page shows what's being sent, which also makes testing without hardware easy.
+### 4.5 WLED — discovery, zones and options
 
-**Suggested default effects** (all changeable):
+**Discovery** (settings tab → "Scan for lights")
+1. **mDNS browse**: WLED advertises itself on the local network.
+2. **Network sweep**: probes `/json/info` on every address in your subnet (a few seconds). This
+   catches devices that mDNS misses, which is common on mesh Wi-Fi.
+3. **Manual add** by IP address.
 
-| Event | Default effect |
-|---|---|
-| Sector — session best (purple) | 2× purple flash |
-| Sector — personal best (green) | Green flash |
-| Sector — slower (yellow) | Amber pulse |
-| Lap complete (no PB) | Colour wipe in the lap-result colour |
-| **Personal best lap** | Green→gold sweep + sparkle, 3 s |
-| **New session record (beat your friends)** | "Fireworks" in purple + the driver's colour, 5 s |
-| Lap invalidated (track limits / off) | Red double strobe, then dim red until the lap ends |
-| Driver change | Sweep in the new driver's colour, then hold it as ambient |
-| Timed lap starts (crossing the line from the out-lap) | Quick white "lights out" flash |
-| Pit lane / pit limiter | Blue/white chase |
-| Flags (if the game reports them) | Yellow / blue / white / chequered patterns |
-| Heavy braking / ABS active | Red flicker at the strip ends |
-| Idle (no game running) | Slow breathing in the session leader's colour |
-| *Live mode:* shift lights | Green→red RPM bar, blue flash at the limiter |
-| *Live mode:* delta glow | Ambient colour shifts green↔red with live delta (great behind a TV) |
-| *Live mode:* lap progress | LEDs fill as the lap progresses, each part coloured by its sector result |
+For each device found, Race Hub reads:
+- name, firmware, LED count, Wi-Fi signal and MAC address (`/json/info`)
+- segments (`/json/state`)
+- built-in effects (`/json/eff`)
+- **your saved presets, with names** (`/presets.json`)
 
-### 4.6 Web dashboards
-Served by the plugin at `http://<pc-ip>:8899/`:
+Discovery housekeeping:
+- **Devices are remembered by MAC**, so a changed IP address is picked up again automatically.
+- **Identify**: blinks a device so you can tell which physical light it is.
+- **Health**: devices show online/offline and Wi-Fi signal; offline devices are skipped silently.
 
-- **`/tv`** — 16:9 broadcast layout that scales from 1080p to 4K:
-  - **Lower third**: driver name/colour/code, car, lap number, running lap time, live delta (green/red)
-  - **Telemetry panel**: throttle and brake bars, a scrolling **throttle/brake trace** of the last
-    ~10 s (F1-TV style), gear, speed, RPM bar, power (if available), steering indicator
-  - **Track map** with car marker, coloured sections and friends' ghost dots
-  - **Sector boxes** S1/S2/S3: current vs best, purple/green/yellow
-  - **Timing tower**: leaderboard of all drivers with gaps and sector colours
-  - **Animated banners**: "PERSONAL BEST", "FASTEST LAP — ALX", "LAP DELETED", "DRIVER CHANGE".
-    These fire on the same events as WLED, so screen and lights stay in sync.
-  - **Attract mode** when nobody is driving: leaderboard plus a replay of the leader's best lap on
-    the map
-  - `?transparent=1` makes the page usable as an **OBS browser source** if you ever stream
-- **`/phone`** — iPhone layout:
-  - portrait: big lap time + delta, pedal bars, mini map, sectors
-  - landscape: compact strip
-  - respects notch and Dynamic Island safe areas
-  - add to Home Screen to run full-screen without Safari bars
-- **`/control`** — race control on your phone:
-  - pick who drives next and manage the queue
-  - add drivers
-  - invalidate lap, reset session, re-record the track map
-  - WLED test buttons and LED preview
-  - QR code to share the link with friends
-- Theming through CSS variables, with per-driver colours throughout.
+**Per-device options**
+- **Room/zone** label (Rig, TV wall, Living room, Kitchen, Upstairs…) plus **groups**, so an event can
+  target "Whole house".
+- **Role template**, which sets defaults you can then tweak:
+  - **Rig**: one live mode (shift lights / pedal bars / run progress) + every event
+  - **TV backlight**: live-delta glow + segment and run events
+  - **Room accent**: **big moments only** (session record, next driver up, stage finish)
+  - **Disabled**
+- **Event checklist**: which events this device reacts to.
+- **Effect per event**: a built-in Race Hub effect, **or** one of that device's own presets/effects,
+  picked from dropdowns filled from the device.
+- **Brightness cap** and **segment selection**.
+- **If the light is off**: skip it / flash then switch back off / switch on.
+- **Quiet hours**, e.g. bedrooms ignore everything after 22:00.
+- **Restore**: before an effect, Race Hub saves the device's exact state and puts it back afterwards,
+  so normal house lighting returns untouched.
+- **Test** button per event, per device and per group, plus "test all".
+
+**How effects are sent**
+- **DDP realtime (UDP)** for live modes and rendered effects on nearby devices (rig, TV).
+  - It doesn't change the device's saved settings; WLED returns to its own state when frames stop.
+  - It runs at 30–60 fps, but only to devices with a live mode.
+- **JSON API** for presets and house-wide effects: just a few requests per event, with
+  snapshot → apply → restore.
+- **Effect queue** per device:
+  - priority order: house-wide > run > segment > live > ambient
+  - cooldowns
+  - merging: the last split flash is absorbed into the finish effect, not stacked on it
+- **LED preview** on `/control` shows what each device is being sent, which also allows testing
+  without hardware.
+
+**Default events and effects** (all changeable)
+
+| Event | Circuit | Rally | Default effect | Default targets |
+|---|:-:|:-:|---|---|
+| Segment — fastest of anyone (purple) | ✓ | ✓ | 2× purple flash | Rig, TV |
+| Segment — personal best (green) | ✓ | ✓ | Green flash | Rig, TV |
+| Segment — slower (yellow) | ✓ | ✓ | Amber pulse | Rig, TV |
+| Lap / stage complete | ✓ | ✓ | Colour wipe in the result colour (chequered sweep for stage finish) | Rig, TV |
+| Personal best | ✓ | ✓ | Green→gold sweep + sparkle, 3 s | Rig, TV |
+| **New session record (beat your friends)** | ✓ | ✓ | **Fireworks** in purple + driver colour, 5 s | **Whole house** |
+| **Next driver up** | ✓ | ✓ | **Pulse the next driver's colour 3×**, so friends anywhere in the house know it's their turn | **Whole house** |
+| Driver change | ✓ | ✓ | Sweep in the new driver's colour, then hold it as ambient | Rig, TV |
+| Stage start countdown | | ✓ | 3 red → green "lights out" | Rig, TV |
+| Lap invalidated (track limits) | ✓ | | Red double strobe, then dim red until the lap ends | Rig, TV |
+| Car reset / recovery | | ✓ | Orange blink | Rig, TV |
+| Big impact (G-force spike) | ✓ | ✓ | Red flash + "BIG MOMENT" banner on screen | Rig, TV |
+| Pit lane / limiter | ✓ | | Blue/white chase | Rig |
+| Flags (if the game reports them) | ✓ | | Yellow / blue / white / chequered | Rig, TV |
+| Leader ambient (optional) | ✓ | ✓ | Rooms glow softly in the current leader's colour | Room accents |
+| Idle (no game running) | ✓ | ✓ | Slow breathing in the leader's colour | Rig, TV |
+| *Live:* shift lights | ✓ | ✓ | Green→red RPM bar, blue flash at the limiter | Rig |
+| *Live:* delta glow | ✓ | ✓ | Shifts green↔red with live delta | TV backlight |
+| *Live:* run progress | ✓ | ✓ | LEDs fill as the run progresses, coloured by segment results | Rig or TV |
+
+### 4.6 Screens
+
+**Pedal gauges**
+- Three matching vertical gauges: **clutch** (blue), **brake** (red), **throttle** (green).
+- Each has a % readout and a peak marker, and sits beside a scrolling input trace in the same colours.
+- One component is used everywhere and scales to fit; an arc-gauge style is available as a theme
+  option.
+
+**`/tv` — big TV via the laptop** (designed at 1920×1080, scales to 4K)
+- **Lower third**: driver name/code/colour, car, lap or stage, running time, live delta.
+- **Input panel**: pedal gauges + 10 s input trace, gear/speed/RPM bar.
+- **Map**: circuit layout, or stage overview + follow-cam inset, with ghost dots.
+- **Segment boxes**: current vs best, purple/green/yellow.
+- **Timing tower**: leaderboard with gaps and segment colours.
+- **Banners**: "PERSONAL BEST", "FASTEST LAP — ALX", "LAP DELETED", "RESET", "NEXT UP: SAM".
+  They fire on the same events as the lights.
+- **Attract mode** when nobody is driving: leaderboard plus a replay of the leader's best run on
+  the map.
+- **Broadcast audio** through the TV speakers (optional):
+  - short stings for purple/PB/record
+  - spoken call-outs via the browser's speech engine, e.g. "New fastest lap, Alex, one thirty-two
+    four"
+- **Laptop setup**: a provided shortcut opens Chrome/Edge in kiosk mode on `/tv` with autoplay
+  allowed. Turn off sleep, and use Ethernet if possible.
+- `?transparent=1` turns it into an OBS overlay if you ever stream.
+
+**`/driver` — iPhone Pro Max mounted on the rig** (landscape)
+- Glanceable: **big live delta**, run time, segment boxes, gear + shift bar, compact pedal gauges.
+- Position line: "P2 · +0.31 to ALX".
+- Mini-map with ghosts (follow-cam on stages).
+- Respects the Dynamic Island / notch safe area.
+- High contrast, with large type readable at arm's length.
+- Shows **"Who's driving?"** when stopped in the pits or in menus.
+- Setup: add to Home Screen (full-screen, no Safari bars), Auto-Lock → Never, keep it charging,
+  optional Guided Access.
+
+**`/control` — any phone (friends on the sofa)**
+- Leaderboard, up-next queue, add drivers.
+- Invalidate run, reset session, re-record map.
+- Lights test buttons and LED preview.
+- QR code to share the link.
 
 ---
 
-## 5. Data protocol (WebSocket, JSON)
+## 5. Data protocol (WebSocket JSON)
 
 | Direction | Message | Rate |
 |---|---|---|
-| server → client | `snapshot` (everything, sent on connect) | once |
-| server → client | `telemetry` | 30 Hz (configurable, 60 for TV) |
-| server → client | `timing` (laps, sectors, deltas) | on change |
-| server → client | `event` (`SectorCompleted`, `PersonalBest`, …) | on event |
-| server → client | `trackmap`, `leaderboard`, `drivers` | on change |
-| client → server | `setDriver`, `addDriver`, `queueDriver`, `invalidateLap`, `resetSession`, `recordMap`, `testEffect` | user action |
+| server → client | `snapshot` (full state, sent on connect) | once |
+| server → client | `telemetry` | 30 Hz (60 for TV, configurable) |
+| server → client | `timing`, `leaderboard`, `drivers`, `map` | on change |
+| server → client | `event` (`SegmentCompleted`, `PersonalBest`, `NextDriverUp`, …) | on event |
+| client → server | `setDriver`, `queueDriver`, `addDriver`, `invalidateRun`, `resetSession`, `recordMap`, `testEffect` | user action |
 
-Example telemetry frame (~200 bytes, so ~6 KB/s per screen at 30 Hz):
+Example telemetry frame (~200 bytes):
 ```json
 {"type":"telemetry","t":1732851234567,"thr":0.82,"brk":0.0,"clu":0.0,"steer":-0.12,
- "spd":212.4,"gear":5,"rpm":7450,"rpmMax":8200,"pwr":412,"pct":0.4381,
- "lap":3,"lapTime":41.322,"dPB":-0.214,"dLead":0.087,"sector":1,"valid":true}
+ "spd":212.4,"gear":5,"rpm":7450,"rpmMax":8200,"pct":0.4381,"run":3,"time":41.322,
+ "seg":1,"dPB":-0.214,"dLead":0.087,"valid":true,"resets":0}
 ```
 
 ---
@@ -255,37 +298,36 @@ Example telemetry frame (~200 bytes, so ~6 KB/s per screen at 30 Hz):
 
 ```
 Race-hub/
-├─ docs/PLAN.md
-├─ src/
-│  ├─ RaceHub.Core/          .NET Standard 2.0 — models, timing, track map, drivers, storage, WLED, web server
-│  ├─ RaceHub.SimHub/        .NET Framework 4.8 — IPlugin adapter + WPF settings (Windows-only build)
-│  └─ RaceHub.Simulator/     .NET 8 console — synthetic car / recorded-telemetry replay → Core + web server
-├─ web/                      Vite + Svelte + TypeScript — /tv, /phone, /control
-├─ tests/RaceHub.Core.Tests/ xUnit — timing edge cases, map recording, effect queue
-├─ tools/fake-wled/          tiny listener that logs JSON-API calls and DDP frames
-├─ build.ps1                 Windows: finds SimHub, builds everything, copies DLLs + web/ into SimHub
-└─ .github/workflows/ci.yml  builds Core + tests + web on every push
+├─ docs/PLAN.md, docs/SETUP.md          plan; setup guide for AMS2, AC Rally, TV laptop, iPhone, firewall, WLED
+├─ src/RaceHub.Core/                    .NET Standard 2.0: run engine, maps, drivers, storage, WLED, web server
+├─ src/RaceHub.SimHub/                  .NET Framework 4.8: SimHub adapter + settings tab (built on your PC)
+├─ src/RaceHub.Simulator/               .NET 8: synthetic circuit lap + rally stage, plus replay of your recordings
+├─ web/                                 Svelte + TypeScript: /tv, /driver, /control
+├─ tests/RaceHub.Core.Tests/            xUnit
+├─ tools/fake-wled/                     pretend WLED devices (mDNS + JSON + DDP) for testing discovery and effects
+├─ tools/tv-kiosk.cmd                   opens the TV page full-screen on the laptop
+├─ build.ps1                            Windows: find SimHub, build, copy DLLs + web/ into SimHub
+└─ .github/workflows/ci.yml             builds core, tests and web on every push
 ```
 
 ---
 
 ## 7. How it gets built and verified
 
-- **Without SimHub (in this cloud container or in CI):**
-  - The simulator drives a synthetic car round a sample track. It can also replay telemetry
-    captured on your rig: the plugin gets a "record telemetry" toggle for this.
-  - That gives me a live, end-to-end way to build and screenshot `/tv` (1920×1080 and 3840×2160)
-    and `/phone` (iPhone portrait and landscape) with Playwright.
-  - Unit tests cover the tricky timing cases: lap wrap, late sector times, mid-lap driver switch,
-    teleport/reset, pause, invalid laps, first lap on a new track.
-  - The fake WLED device plus the on-screen LED preview check the lighting without hardware.
-- **On your Windows PC:** the SimHub adapter can only be compiled where SimHub is installed. It
-  needs SimHub's own DLLs, which can't be committed to the repo. `build.ps1` does
-  build + copy in one step. You do a real in-game test at the end of phases 2–5, and your feedback
-  steers the next phase.
-- **Container note:** Node 22 is available here. The .NET SDK isn't installed yet; I'll install it
-  for the build. If that isn't possible, I'll build the UI against a Node mock server and you'd
-  compile the C# locally.
+- **Here (no SimHub):**
+  - The simulator drives a synthetic circuit lap and a synthetic rally stage through the real core,
+    server and web pages.
+  - Playwright screenshots check `/tv` at 1080p/4K and `/driver` at Pro Max landscape.
+  - Fake WLED devices check discovery, restore and effect timing.
+  - Unit tests cover lap wrap, late sector times, mid-run driver switch, resets vs. stage restarts,
+    pause, invalid laps, and first run on a new track.
+- **On your PC:** `build.ps1` builds the SimHub adapter against your installed SimHub (its DLLs can't
+  go in the repo) and copies everything in. You test on the rig at the end of phases 2–6.
+- **Early capture request:** after phase 2, record one AMS2 lap session and one AC Rally stage with
+  the recorder and push them (or send them to me). I'll confirm what AC Rally reports through SimHub,
+  such as splits, stage progress and coordinates, before building rally-specific features.
+- **Container:** Node 22 is here. I'll install the .NET 8 SDK to build the core. If that isn't
+  possible, the UI is built against a Node mock server and you compile the C# on your PC.
 
 ---
 
@@ -293,14 +335,14 @@ Race-hub/
 
 | Phase | Deliverable | You can… |
 |---|---|---|
-| **0. Scaffolding** | Repo structure, build scripts, CI, sample track for the simulator | — |
-| **1. Core + first dashboard** | Timing engine + tests, web server, simulator, `/tv` with pedal bars/trace, gear/speed/RPM, lap and sector times | Open the TV page on simulated data |
-| **2. SimHub plugin** | Adapter, settings tab (URL + QR), `/phone` layout, telemetry recorder | **Drive in-game and see it on TV + iPhone** |
-| **3. Track map** | Auto-record, storage, map rendering, marker, sector colouring | See yourself on the map |
-| **4. Multi-driver** | Roster, active driver (phone/wheel), `/control`, leaderboard, persistence, live delta, ghost dots | Hot-lap with friends |
-| **5. WLED** | Device setup, JSON + DDP outputs, effect engine, default effect set, test buttons, LED preview, live modes | Lights react to every sector/lap |
-| **6. Broadcast polish** | Banners/animations, attract mode with best-lap replay, speed/throttle comparison chart vs best lap, themes, release zip | Show it off |
-| *Later* | Friends on separate rigs (hub/satellite), online-opponent markers, custom sections drawn on the map, OBS mode | — |
+| **0. Scaffolding** | Repo structure, build scripts, CI | — |
+| **1. Core + first TV page** | Run engine (laps + stages) + tests, simulator, server, `/tv` with pedal gauges, input trace, gear/speed/RPM, times and segments | Watch the TV page on simulated data |
+| **2. SimHub plugin** | Adapter, settings tab (URLs + QR), `/driver` phone layout, telemetry recorder, setup guide | **Drive AMS2/ACR and see it on the TV and phone**; send captures |
+| **3. Maps** | Auto-record circuits + stages, circuit view, stage overview + follow-cam, segment colours | See yourself on the map |
+| **4. Hot-seat** | Roster, "Who's driving?", wheel buttons, `/control`, queue, leaderboards, live delta, ghost dots | Hot-lap with friends |
+| **5. WLED** | Discovery, rooms/groups/roles, per-event effects from device presets, restore, quiet hours, DDP live modes, LED preview, house-wide events | Lights react around the house |
+| **6. Rally + broadcast polish** | Rally splits, resets, countdown (tuned to your captures); banners, attract mode, TV audio, run-comparison chart; release zip | Show it off |
+| *Later* | Multi-stage rally totals, online-opponent markers, custom sections drawn on the map | — |
 
 ---
 
@@ -308,35 +350,23 @@ Race-hub/
 
 | Risk | Mitigation |
 |---|---|
-| Games differ in what they report (sectors, coordinates, validity, power) | Game-agnostic core with fallbacks; "not available" shown gracefully; per-game notes in the README |
-| iRacing gives no live world coordinates | Rebuild the map from speed + heading with loop closure; SVG import as backup |
-| Smart-TV browsers are often slow or outdated | Keep `/tv` light (Canvas, no heavy blur) plus a "low-power" mode. Best: HDMI from the PC as a second screen, or a Fire TV / Android TV stick with a kiosk browser |
-| iPhone screen auto-locks; the Wake Lock API needs HTTPS and a LAN page is HTTP | Set Auto-Lock to Never (or use Guided Access) while racing; documented in setup |
-| Windows Firewall blocks phones/TV on first run | Setup guide: allow SimHub on *Private* networks; the settings tab shows a connectivity check |
-| DLL conflicts with other SimHub plugins | Minimal dependencies; reuse SimHub's bundled Newtonsoft.Json |
-| WLED over Wi-Fi drops UDP frames or adds lag | Events use the reliable JSON API; DDP only for live modes; recommend a strong 2.4 GHz signal or an ESP32 with Ethernet |
-| SimHub SDK changes between versions | Thin adapter isolates the SimHub API; pin and document the tested SimHub version |
+| AC Rally is early access; what it reports through SimHub (splits, stage %, coordinates) may be incomplete or change | The phase 2 capture checks it; fallbacks are distance-based splits and maps from recorded coordinates. Rally specifics are kept in one place so they're easy to adjust. |
+| AMS2 telemetry off by default | Setup guide: AMS2 → Options → System → Shared Memory → "Project CARS 2" |
+| SimHub can't read a game running as administrator | Setup guide: run both at the same privilege level |
+| mDNS unreliable on mesh Wi-Fi / multiple subnets | The network sweep plus manual add; devices remembered by MAC |
+| Many lights flashing at once floods Wi-Fi | High-rate DDP only for live-mode devices; house-wide effects use a few JSON requests |
+| Effects leave house lights in the wrong state | Snapshot → restore per device, an "if off" policy and quiet hours |
+| iPhone screen locks (the browser's keep-awake feature needs HTTPS; this page is plain HTTP) | Auto-Lock → Never while mounted, and keep it charging |
+| Windows Firewall blocks the TV laptop/phone | Setup guide: allow SimHub on *Private* networks; the settings tab shows a connection check |
+| Sim PC's IP address changes and breaks bookmarks | Recommend a DHCP reservation on the router; the settings tab always shows the current URL + QR |
+| DLL conflicts with other SimHub plugins | Few dependencies; reuse SimHub's Newtonsoft.Json |
 
 ---
 
-## 10. Open questions
+## 10. Remaining choices (defaults in bold; nothing blocking)
 
-1. **Which sim(s)** do you race? (e.g. ACC, AC, iRacing, LMU/rF2, F1 25, Forza). This changes the
-   track-map approach and which data is available.
-2. **"Power"**: engine power output (kW/hp, only some games), RPM/shift lights, or hybrid/ERS
-   deployment? And did "gas … throttle" mean you also want **clutch**?
-3. **Friends**: taking turns on **your one rig** (my assumption), or each on **their own rig /
-   online in the same server**?
-4. **WLED hardware**: how many controllers, where (behind the TV, on the rig, room lights), and
-   roughly how many LEDs each?
-5. **TV device**: HDMI from the sim PC, the TV's built-in browser (which brand?), or a
-   Fire TV / Chromecast-type stick?
-6. **iPhone**: 11 Pro Max or 17 Pro Max? Mounted on the rig (landscape) or handheld/standing
-   (portrait)?
-
-Defaults if you say "just go":
-- game-agnostic, with power shown only when the game reports it, plus clutch
-- one-rig hot-seat
-- one WLED rig strip + one TV backlight
-- TV over HDMI or any modern browser
-- iPhone in both orientations
+- TV audio call-outs: **built, off by default**, toggled on `/control`.
+- Segment colours compare against: **personal best** (alternative: previous run).
+- Circuit mini-sectors for map colouring: **12 per lap**.
+- Rally splits when the game reports none: **4 per stage, by distance**.
+- Pedal gauge style: **vertical bars** (arc style available as a theme).
